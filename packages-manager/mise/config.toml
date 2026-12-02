@@ -21,11 +21,9 @@ tree-sitter = "latest"
 
 # Engineering verification
 shellcheck = "latest"
-
-# Coding agents
-claude = "latest"
 codex = "latest"
 
 # Optional tools
 lazydocker = "latest"
 hyperfine = "latest"
+claude = "latest"
