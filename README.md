@@ -84,12 +84,17 @@ The installer starts with an **interactive mode selector** (no CLI flags):
 
 Full installation proceeds as follows:
 
-1. Install Ubuntu packages declared in [`list-packages.txt`](./packages-manager/apt/list-packages.txt).
+1. Install the APT pin [`no-nvidia-linux-driver.pref`](./packages-manager/apt/preferences.d/no-nvidia-linux-driver.pref), then install Ubuntu packages declared in [`list-packages.txt`](./packages-manager/apt/list-packages.txt).
 2. Optionally install Docker Engine from Docker's official APT repository; ask separately about Docker group membership (root-equivalent access).
 3. If an NVIDIA GPU is available in WSL, optionally install GPU monitoring and configure NVIDIA Container Toolkit for Docker.
 4. Install mise and the shared tools in [`config.toml`](./packages-manager/mise/config.toml).
 5. Install Pixi and ask before synchronizing [`pixi-global.toml`](./packages-manager/pixi/pixi-global.toml). Sync may remove global environments absent from the manifest.
 6. Install Zinit, link Zsh/Zellij configuration files, and optionally make Zsh the default shell.
+7. Ask for the Git `user.name` and `user.email` when they are not set (leave empty to skip), and clone the [Neovim config](https://github.com/geminitt/neovim) into `~/.config/nvim` over HTTPS.
+
+**NVIDIA drivers in WSL2:** CUDA in WSL2 comes from the Windows NVIDIA driver, which WSL maps in as a stub `libcuda.so`. A Linux NVIDIA driver package overwrites it and breaks GPU access ([NVIDIA CUDA on WSL guide](https://docs.nvidia.com/cuda/wsl-user-guide/index.html)). The APT pin gives `cuda-drivers*`, `nvidia-driver-*`, `nvidia-open*`, `nvidia-dkms-*`, `libnvidia-compute-*` and `xserver-xorg-video-nvidia-*` priority `-1`, so APT refuses to install them, also as dependencies. This also blocks Ubuntu's `nvidia-cuda-toolkit`, which depends on `libnvidia-compute-*`. For the CUDA toolkit, use NVIDIA's `cuda-toolkit` package, or keep CUDA inside Pixi environments. The installer warns when a driver package is already installed; remove it manually.
+
+**Pinned tool versions:** Most mise tools track `latest`. `node` follows major version 24, and `neovim` and `zellij` are pinned to exact versions. `zellij/config.kdl` redefines every keybinding, so check its action names against the release notes before you raise the `zellij` version.
 
 Existing conflicting dotfiles are preserved unless you approve their replacement; the original file is then saved with a timestamped `.bak.*` name. Re-running the script skips symlinks already pointing to the correct files. The installer does not remove conflicting Docker packages or manage Windows settings.
 

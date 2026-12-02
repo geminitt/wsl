@@ -15,15 +15,18 @@ gh = "latest"
 
 # Terminal and editor
 "github:neovim/neovim" = "0.12.6"
-"github:zellij-org/zellij" = "latest"
+# Pinned: zellij/config.kdl redefines every keybinding; check action names before upgrading.
+"github:zellij-org/zellij" = "0.46.1"
 "github:starship/starship" = "latest"
 tree-sitter = "latest"
 
 # Engineering verification
 shellcheck = "latest"
+
+# Coding agents
+claude = "latest"
 codex = "latest"
 
 # Optional tools
 lazydocker = "latest"
 hyperfine = "latest"
-claude = "latest"

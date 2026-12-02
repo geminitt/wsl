@@ -1,0 +1,9 @@
+# Block Linux NVIDIA GPU driver packages inside WSL2.
+# The Windows NVIDIA driver provides CUDA to WSL through a stubbed libcuda.so.
+# Installing a Linux driver overwrites it and breaks GPU access.
+# Source: https://docs.nvidia.com/cuda/wsl-user-guide/index.html
+# nvidia-container-toolkit, libnvidia-container* and nvtop are not affected.
+# For the CUDA toolkit, install NVIDIA's cuda-toolkit package, not cuda-drivers.
+Package: cuda-drivers* nvidia-driver-* nvidia-open* nvidia-dkms-* libnvidia-compute-* xserver-xorg-video-nvidia-*
+Pin: release *
+Pin-Priority: -1
