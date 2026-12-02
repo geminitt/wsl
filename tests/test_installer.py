@@ -73,7 +73,7 @@ class InstallerTests(unittest.TestCase):
     def test_package_groups(self):
         r = bash('load_packages; echo "${#BASE_PACKAGES[@]} ${#DOCKER_PACKAGES[@]} ${#NVIDIA_PACKAGES[@]} ${#NVTOP_PACKAGES[@]}"')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn('25 5 1 1', r.stdout)
+        self.assertIn('27 5 1 1', r.stdout)
 
     def test_new_link_and_idempotent(self):
         with tempfile.TemporaryDirectory() as t:
@@ -115,29 +115,6 @@ class InstallerTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertNotIn('Linked /dev/null/invalid', r.stdout)
         self.assertIn('Cannot create parent directory', r.stderr)
-
-    def test_migration_broken_mise_and_pixi(self):
-        with tempfile.TemporaryDirectory() as t:
-            home = Path(t)
-            d = home / '.config' / 'mise'
-            d.mkdir(parents=True)
-            (home / '.pixi').mkdir()
-            (d / 'config.toml').symlink_to(ROOT / 'mise-en-place' / 'config.toml')
-            (home / '.pixi' / 'manifests').symlink_to(ROOT / 'pixi')
-            r = bash('ask() { return 0; }; cleanup_old_repo_links; apply_tool_manifests', t)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual((d / 'config.toml').resolve(), ROOT / 'packages-manager' / 'mise' / 'config.toml')
-            self.assertEqual((home / '.pixi' / 'manifests').resolve(), ROOT / 'packages-manager' / 'pixi')
-
-    def test_unrelated_broken_symlink_preserved(self):
-        with tempfile.TemporaryDirectory() as t:
-            home = Path(t)
-            d = home / '.config' / 'mise'
-            d.mkdir(parents=True)
-            (d / 'config.toml').symlink_to('/different/repo/obsolete')
-            r = bash('ask() { return 0; }; cleanup_old_repo_links', t)
-            self.assertEqual(r.returncode, 0)
-            self.assertTrue((d / 'config.toml').is_symlink())
 
     def test_pixisync_declined_never_changes_manifest(self):
         with tempfile.TemporaryDirectory() as t:
@@ -217,6 +194,8 @@ class InstallerTests(unittest.TestCase):
             code = f'''
             export PATH="{fake}:$PATH"
             preflight() {{ INSTALL_MODE=full; TEMP_DIR="$(mktemp -d)"; }}
+            APT_PIN_TARGET="$HOME/etc/no-nvidia-linux-driver.pref"
+            prompt_text() {{ :; }}
             sudo() {{ return 0; }}
             docker() {{ return 0; }}
             systemd_running() {{ return 0; }}
@@ -235,12 +214,123 @@ class InstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             code = '''
             preflight() { INSTALL_MODE=full; TEMP_DIR="$(mktemp -d)"; }
+            APT_PIN_TARGET="$HOME/etc/no-nvidia-linux-driver.pref"
             sudo() { if [[ "$*" == 'apt-get update' ]]; then return 100; fi; return 0; }
             main
             '''
             r = bash(code, t)
             self.assertEqual(r.returncode, 100, r.stdout + r.stderr)
             self.assertNotIn('mise / developer tools', r.stdout)
+
+    def test_apt_pin_blocks_only_linux_drivers(self):
+        s = (ROOT / 'packages-manager' / 'apt' / 'preferences.d' / 'no-nvidia-linux-driver.pref').read_text()
+        self.assertIn('Pin-Priority: -1', s)
+        for pattern in ['cuda-drivers*', 'nvidia-driver-*', 'nvidia-open*', 'libnvidia-compute-*']:
+            self.assertIn(pattern, s)
+        package_line = next(line for line in s.splitlines() if line.startswith('Package:'))
+        self.assertNotIn('container', package_line)
+        self.assertNotIn('nvtop', package_line)
+
+    def test_apt_pin_installed_and_idempotent(self):
+        with tempfile.TemporaryDirectory() as t:
+            code = '''
+            APT_PIN_TARGET="$HOME/etc/no-nvidia-linux-driver.pref"
+            sudo() { "$@"; }
+            dpkg-query() { return 1; }
+            install_apt_pin; install_apt_pin
+            cmp "$APT_PIN_SOURCE" "$APT_PIN_TARGET"
+            [[ "${STATUS[NVIDIA driver block]}" == SUCCESS ]]
+            '''
+            r = bash(code, t)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('already installed', r.stdout)
+
+    def test_apt_pin_existing_file_kept_when_declined(self):
+        with tempfile.TemporaryDirectory() as t:
+            target = Path(t, 'etc', 'no-nvidia-linux-driver.pref')
+            target.parent.mkdir()
+            target.write_text('mine')
+            code = 'APT_PIN_TARGET="$HOME/etc/no-nvidia-linux-driver.pref"; sudo() { "$@"; }; ask() { return 1; }; install_apt_pin; [[ "${STATUS[NVIDIA driver block]}" == SKIPPED ]]'
+            r = bash(code, t)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(target.read_text(), 'mine')
+
+    def test_apt_pin_warns_about_installed_driver(self):
+        with tempfile.TemporaryDirectory() as t:
+            code = '''
+            APT_PIN_TARGET="$HOME/etc/no-nvidia-linux-driver.pref"
+            sudo() { "$@"; }
+            dpkg-query() { echo 'libnvidia-compute-580:amd64 install ok installed'; }
+            install_apt_pin
+            [[ "${STATUS[NVIDIA driver block]}" == PENDING ]]
+            '''
+            r = bash(code, t)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('libnvidia-compute-580', r.stderr)
+
+    def test_git_identity_set_from_prompts(self):
+        with tempfile.TemporaryDirectory() as t:
+            code = '''
+            prompt_text() { case "$1" in *name*) printf 'Test User' ;; *email*) printf 'test@example.com' ;; esac; }
+            configure_git
+            [[ "$(git config --global user.name)" == 'Test User' && "$(git config --global user.email)" == test@example.com ]]
+            '''
+            r = bash(code, t)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('Git identity: SUCCESS', r.stdout)
+
+    def test_git_identity_skipped_when_empty(self):
+        with tempfile.TemporaryDirectory() as t:
+            r = bash('prompt_text() { :; }; configure_git; ! git config --global user.name', t)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('Git identity: SKIPPED', r.stdout)
+
+    def test_git_identity_existing_not_prompted(self):
+        with tempfile.TemporaryDirectory() as t:
+            Path(t, '.gitconfig').write_text('[user]\n\tname = Kept\n\temail = kept@example.com\n')
+            r = bash('prompt_text() { echo PROMPTED; }; configure_git', t)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn('PROMPTED', r.stdout)
+            self.assertIn('Kept <kept@example.com>', r.stdout)
+
+    def test_nvim_config_cloned_over_https(self):
+        with tempfile.TemporaryDirectory() as t:
+            code = '''
+            NVIM_CONFIG_DIR="$HOME/.config/nvim"
+            ask() { return 0; }
+            git() { if [[ "$1" == clone ]]; then echo "CLONE $2"; mkdir -p "$3/.git"; else command git "$@"; fi; }
+            install_nvim_config
+            [[ "${STATUS[Neovim config]}" == SUCCESS ]]
+            '''
+            r = bash(code, t)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn('CLONE https://github.com/geminitt/neovim.git', r.stdout)
+
+    def test_nvim_config_existing_repo_kept(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t, '.config', 'nvim')
+            d.mkdir(parents=True)
+            subprocess.run(['git', 'init', '-q', str(d)], check=True)
+            subprocess.run(['git', '-C', str(d), 'remote', 'add', 'origin', 'git@github.com:geminitt/neovim.git'], check=True)
+            r = bash('NVIM_CONFIG_DIR="$HOME/.config/nvim"; ask() { echo ASKED; return 1; }; install_nvim_config', t)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertNotIn('ASKED', r.stdout)
+            self.assertIn('Neovim config: SUCCESS', r.stdout)
+
+    def test_nvim_config_unrelated_dir_preserved(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t, '.config', 'nvim')
+            d.mkdir(parents=True)
+            (d / 'init.lua').write_text('mine')
+            code = '''
+            NVIM_CONFIG_DIR="$HOME/.config/nvim"
+            ask() { case "$1" in Clone*) return 0 ;; *) return 1 ;; esac; }
+            install_nvim_config
+            [[ "${STATUS[Neovim config]}" == SKIPPED ]]
+            '''
+            r = bash(code, t)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual((d / 'init.lua').read_text(), 'mine')
 
     def test_zsh_fzf_hook_present(self):
         s = (ROOT / 'zsh' / '.zshrc').read_text()

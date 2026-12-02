@@ -6,6 +6,10 @@ REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 APT_LIST="$REPO_DIR/packages-manager/apt/list-packages.txt"
 MISE_CONFIG="$REPO_DIR/packages-manager/mise/config.toml"
 PIXI_MANIFESTS="$REPO_DIR/packages-manager/pixi"
+APT_PIN_SOURCE="$REPO_DIR/packages-manager/apt/preferences.d/no-nvidia-linux-driver.pref"
+APT_PIN_TARGET=/etc/apt/preferences.d/no-nvidia-linux-driver.pref
+NVIM_CONFIG_REPO=geminitt/neovim
+NVIM_CONFIG_DIR="$HOME/.config/nvim"
 TEMP_DIR=''
 DOCKER_READY=false
 INSTALL_MODE=''
@@ -67,8 +71,8 @@ preflight() {
   [[ -t 0 && -t 1 && -r /dev/tty ]] || fail 'Run the installer in an interactive terminal.'
   (( EUID != 0 )) || fail 'Run as a normal WSL user, not with sudo.'
   local file
-  for file in packages-manager/apt/list-packages.txt packages-manager/mise/config.toml \
-    packages-manager/pixi/pixi-global.toml zsh/.zshrc zsh/.zshenv zellij/config.kdl; do
+  for file in packages-manager/apt/list-packages.txt packages-manager/apt/preferences.d/no-nvidia-linux-driver.pref \
+    packages-manager/mise/config.toml packages-manager/pixi/pixi-global.toml zsh/.zshrc zsh/.zshenv zellij/config.kdl; do
     [[ -f "$REPO_DIR/$file" ]] || fail "Missing repository file: $file"
   done
   choose_mode
@@ -124,28 +128,8 @@ managed_link() {
   info "Linked $destination -> $source"
 }
 
-cleanup_old_repo_links() {
-  # Only unlink broken symlinks that precisely match paths managed by an old repo layout.
-  local destination expected
-  while IFS='|' read -r destination expected; do
-    [[ -L "$destination" && ! -e "$destination" ]] || continue
-    if [[ "$(readlink -- "$destination")" == "$expected" ]]; then
-      if ask "Remove obsolete broken symlink $destination?" y; then
-        rm -- "$destination" || fail "Cannot remove obsolete symlink: $destination"
-        info "Removed obsolete symlink: $destination"
-      fi
-    fi
-  done <<LINKS
-$HOME/.config/mise/config.toml|$REPO_DIR/mise-en-place/config.toml
-$HOME/.pixi/manifests|$REPO_DIR/pixi
-$HOME/.claude/CLAUDE.md|$REPO_DIR/claude/CLAUDE.md
-$HOME/.claude/settings.json|$REPO_DIR/claude/settings.json
-LINKS
-}
-
 apply_dotfiles() {
   local skipped=0
-  cleanup_old_repo_links
   managed_link "$REPO_DIR/zsh/.zshrc" "$HOME/.zshrc" || skipped=$((skipped+1))
   managed_link "$REPO_DIR/zsh/.zshenv" "$HOME/.zshenv" || skipped=$((skipped+1))
   managed_link "$REPO_DIR/zellij/config.kdl" "$HOME/.config/zellij/config.kdl" || skipped=$((skipped+1))
@@ -180,9 +164,39 @@ load_packages() {
   done < "$APT_LIST"
 }
 
+# WSL2 gets CUDA from the Windows driver; a Linux NVIDIA driver would overwrite it.
+install_apt_pin() {
+  local backup installed
+  if [[ -f "$APT_PIN_TARGET" ]] && cmp -s -- "$APT_PIN_SOURCE" "$APT_PIN_TARGET"; then
+    info "Linux NVIDIA driver block already installed: $APT_PIN_TARGET"
+  else
+    if [[ -e "$APT_PIN_TARGET" || -L "$APT_PIN_TARGET" ]]; then
+      if ! ask "Back up and replace $APT_PIN_TARGET?" n; then
+        warn "Preserving existing path: $APT_PIN_TARGET"
+        mark 'NVIDIA driver block' SKIPPED
+        return 0
+      fi
+      backup="${APT_PIN_TARGET}.bak.$(date -u +%Y%m%dT%H%M%SZ).$$"
+      sudo mv -T -- "$APT_PIN_TARGET" "$backup" || fail "Cannot back up: $APT_PIN_TARGET"
+      info "Backed up $APT_PIN_TARGET -> $backup"
+    fi
+    sudo install -D -m 0644 -- "$APT_PIN_SOURCE" "$APT_PIN_TARGET" || fail "Cannot install APT pin: $APT_PIN_TARGET"
+    info "Installed Linux NVIDIA driver block: $APT_PIN_TARGET"
+  fi
+  installed="$(dpkg-query -W -f='${binary:Package} ${Status}\n' 'cuda-drivers*' 'nvidia-driver-*' 'nvidia-open*' \
+    'nvidia-dkms-*' 'libnvidia-compute-*' 2>/dev/null | awk '/install ok installed/ {print $1}' | tr '\n' ' ' || true)"
+  if [[ -n "$installed" ]]; then
+    warn "Linux NVIDIA driver packages are already installed: $installed- remove them manually (sudo apt purge ...)."
+    mark 'NVIDIA driver block' PENDING
+    return 0
+  fi
+  mark 'NVIDIA driver block' SUCCESS
+}
+
 install_system() {
-  section '1/6  Ubuntu / APT'
+  section '1/7  Ubuntu / APT'
   load_packages
+  install_apt_pin
   sudo apt-get update
   sudo apt-get install -y ca-certificates curl gnupg
   if ((${#BASE_PACKAGES[@]})); then sudo apt-get install -y "${BASE_PACKAGES[@]}"; fi
@@ -227,7 +241,7 @@ configure_docker_access() {
 }
 
 install_docker() {
-  section '2/6  Docker Engine'
+  section '2/7  Docker Engine'
   if docker_running; then
     DOCKER_READY=true
     info 'Existing Docker Engine is running; no update or restart needed.'
@@ -295,7 +309,7 @@ setup_nvidia_repo() {
 }
 
 install_nvidia() {
-  section '3/6  NVIDIA / GPU'
+  section '3/7  NVIDIA / GPU'
   if ! nvidia_gpu_present; then
     warn 'No functional NVIDIA GPU detected within WSL; GPU setup skipped.'
     mark NVIDIA SKIPPED
@@ -359,7 +373,7 @@ install_nvidia() {
 }
 
 install_mise() {
-  section '4/6  mise / developer tools'
+  section '4/7  mise / developer tools'
   if ! command -v mise >/dev/null 2>&1 && [[ ! -x "$HOME/.local/bin/mise" ]]; then
     curl -fsSL https://mise.run -o "$TEMP_DIR/mise-install.sh"
     sh "$TEMP_DIR/mise-install.sh"
@@ -378,7 +392,7 @@ install_mise() {
 }
 
 install_pixi() {
-  section '5/6  Pixi / global environments'
+  section '5/7  Pixi / global environments'
   if ! command -v pixi >/dev/null 2>&1 && [[ ! -x "$HOME/.pixi/bin/pixi" ]]; then
     curl -fsSL https://pixi.sh/install.sh -o "$TEMP_DIR/pixi-install.sh"
     PIXI_NO_PATH_UPDATE=1 bash "$TEMP_DIR/pixi-install.sh"
@@ -419,7 +433,7 @@ install_zinit() {
 }
 
 setup_shell() {
-  section '6/6  Zsh / dotfiles'
+  section '6/7  Zsh / dotfiles'
   local zinit_status=SUCCESS
   install_zinit || zinit_status=SKIPPED
   apply_dotfiles
@@ -438,10 +452,76 @@ setup_shell() {
   mark Zinit "$zinit_status"
 }
 
+# Read a line of free text from the terminal; an empty answer is allowed.
+prompt_text() {
+  local question="$1" answer
+  printf '\n? %s ' "$question" > /dev/tty || fail 'Cannot write to the terminal.'
+  IFS= read -r answer < /dev/tty || fail 'Cannot read from the terminal.'
+  printf '%s' "$answer"
+}
+
+configure_git() {
+  local name email
+  name="$(git config --global user.name || true)"
+  email="$(git config --global user.email || true)"
+  if [[ -n "$name" && -n "$email" ]]; then
+    info "Git identity already set: $name <$email>"
+    mark 'Git identity' SUCCESS
+    return 0
+  fi
+  [[ -n "$name" ]] || name="$(prompt_text 'Git user.name (empty to skip):')"
+  [[ -n "$email" ]] || email="$(prompt_text 'Git user.email (empty to skip):')"
+  if [[ -z "$name" || -z "$email" ]]; then
+    warn 'Git identity not set; commits will fail until user.name and user.email are configured.'
+    mark 'Git identity' SKIPPED
+    return 0
+  fi
+  git config --global user.name "$name" || fail 'Cannot set git user.name.'
+  git config --global user.email "$email" || fail 'Cannot set git user.email.'
+  info "Git identity set: $name <$email>"
+  mark 'Git identity' SUCCESS
+}
+
+install_nvim_config() {
+  local origin backup
+  if [[ -d "$NVIM_CONFIG_DIR/.git" ]]; then
+    origin="$(git -C "$NVIM_CONFIG_DIR" remote get-url origin 2>/dev/null || true)"
+    if [[ "$origin" == *"$NVIM_CONFIG_REPO"* ]]; then
+      info "Neovim config already present: $NVIM_CONFIG_DIR"
+      mark 'Neovim config' SUCCESS
+      return 0
+    fi
+  fi
+  if ! ask "Clone the Neovim config (github.com/$NVIM_CONFIG_REPO) into $NVIM_CONFIG_DIR?" y; then
+    mark 'Neovim config' SKIPPED
+    return 0
+  fi
+  if [[ -e "$NVIM_CONFIG_DIR" || -L "$NVIM_CONFIG_DIR" ]]; then
+    if ! ask "Back up and replace $NVIM_CONFIG_DIR?" n; then
+      warn "Preserving existing path: $NVIM_CONFIG_DIR"
+      mark 'Neovim config' SKIPPED
+      return 0
+    fi
+    backup="${NVIM_CONFIG_DIR}.bak.$(date -u +%Y%m%dT%H%M%SZ).$$"
+    mv -T -- "$NVIM_CONFIG_DIR" "$backup" || fail "Cannot back up: $NVIM_CONFIG_DIR"
+    info "Backed up $NVIM_CONFIG_DIR -> $backup"
+  fi
+  mkdir -p -- "$(dirname -- "$NVIM_CONFIG_DIR")" || fail 'Cannot create Neovim config parent directory.'
+  # HTTPS works before any SSH key exists; switch the remote to SSH later if needed.
+  git clone "https://github.com/$NVIM_CONFIG_REPO.git" "$NVIM_CONFIG_DIR" || fail 'Cannot clone the Neovim config.'
+  mark 'Neovim config' SUCCESS
+}
+
+setup_user_config() {
+  section '7/7  Git / Neovim config'
+  configure_git
+  install_nvim_config
+}
+
 verify() {
   section 'Verification summary'
   local item blocked=0
-  for item in APT Docker NVIDIA mise Pixi Zinit 'Zsh/Zellij configuration'; do
+  for item in 'NVIDIA driver block' APT Docker NVIDIA mise Pixi Zinit 'Zsh/Zellij configuration' 'Git identity' 'Neovim config'; do
     info "$item: ${STATUS[$item]:-NOT_RUN}"
     case "${STATUS[$item]:-NOT_RUN}" in
       BLOCKED|FAILED) blocked=1 ;;
@@ -481,13 +561,13 @@ main() {
     info 'Symlinks-only setup complete (no package operations, sudo or service changes).'
     return 0
   fi
-  cleanup_old_repo_links
   install_system
   install_docker
   install_nvidia
   install_mise
   install_pixi
   setup_shell
+  setup_user_config
   verify
 }
 
