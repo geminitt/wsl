@@ -176,6 +176,26 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn('daemon is not ready', r.stdout)
 
+    def test_cuda_toolkit_uses_wsl_repo_and_respects_decline(self):
+        code = '''
+        ask() { return 1; }
+        install_cuda_toolkit
+        [[ "${STATUS[CUDA toolkit]}" == SKIPPED ]]
+        '''
+        r = bash(code)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        code = '''
+        ask() { return 0; }
+        sudo() { echo "sudo $*"; }
+        curl() { echo "curl $*"; }
+        fail() { echo "FAIL $*"; return 1; }
+        install_cuda_toolkit
+        '''
+        r = bash(code)
+        self.assertIn('wsl-ubuntu', r.stdout)
+        self.assertIn('apt-get install -y cuda-toolkit', r.stdout)
+        self.assertNotIn('nvidia-cuda-toolkit', r.stdout)
+
     def test_verify_blocked_nonzero(self):
         r = bash('STATUS[Docker]=BLOCKED; verify')
         self.assertNotEqual(r.returncode, 0)

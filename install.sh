@@ -8,6 +8,7 @@ MISE_CONFIG="$REPO_DIR/packages-manager/mise/config.toml"
 PIXI_MANIFESTS="$REPO_DIR/packages-manager/pixi"
 APT_PIN_SOURCE="$REPO_DIR/packages-manager/apt/preferences.d/no-nvidia-linux-driver.pref"
 APT_PIN_TARGET=/etc/apt/preferences.d/no-nvidia-linux-driver.pref
+CUDA_KEYRING_URL=https://developer.download.nvidia.com/compute/cuda/repos/wsl-ubuntu/x86_64/cuda-keyring_1.1-1_all.deb
 NVIM_CONFIG_REPO=geminitt/neovim
 NVIM_CONFIG_DIR="$HOME/.config/nvim"
 TEMP_DIR=''
@@ -308,16 +309,41 @@ setup_nvidia_repo() {
   fi
 }
 
+# CUDA toolkit (nvcc, headers, libraries) from NVIDIA's WSL-specific repo. It ships no
+# Linux driver, unlike Ubuntu's nvidia-cuda-toolkit, which the APT pin rightly blocks.
+install_cuda_toolkit() {
+  if dpkg-query -W -f='${Status}' cuda-toolkit 2>/dev/null | grep -q 'install ok installed'; then
+    info 'CUDA toolkit already installed.'
+    mark 'CUDA toolkit' SUCCESS
+    return 0
+  fi
+  if ! ask 'Install the CUDA toolkit (nvcc, ~several GB) from NVIDIA WSL repo?' n; then
+    mark 'CUDA toolkit' SKIPPED
+    return 0
+  fi
+  if [[ ! -f /etc/apt/sources.list.d/cuda-wsl-ubuntu-x86_64.sources ]] \
+    && ! dpkg-query -W -f='${Status}' cuda-keyring 2>/dev/null | grep -q 'install ok installed'; then
+    curl -fsSL "$CUDA_KEYRING_URL" -o "$TEMP_DIR/cuda-keyring.deb" || fail 'Cannot download the CUDA keyring.'
+    sudo dpkg -i "$TEMP_DIR/cuda-keyring.deb" || fail 'Cannot install the CUDA keyring.'
+  fi
+  sudo apt-get update
+  sudo apt-get install -y cuda-toolkit || fail 'CUDA toolkit installation failed.'
+  mark 'CUDA toolkit' SUCCESS
+  info 'CUDA toolkit installed; reopen the shell so /usr/local/cuda/bin is on PATH.'
+}
+
 install_nvidia() {
   section '3/7  NVIDIA / GPU'
   if ! nvidia_gpu_present; then
     warn 'No functional NVIDIA GPU detected within WSL; GPU setup skipped.'
     mark NVIDIA SKIPPED
+    mark 'CUDA toolkit' SKIPPED
     return 0
   fi
   if ((${#NVTOP_PACKAGES[@]})) && ask 'Install/update nvtop GPU monitor?' n; then
     sudo apt-get install -y "${NVTOP_PACKAGES[@]}"
   fi
+  install_cuda_toolkit
   if [[ "$DOCKER_READY" != true ]]; then
     info 'NVIDIA Docker runtime skipped: the Docker daemon is not ready.'
     mark NVIDIA SKIPPED
@@ -521,7 +547,7 @@ setup_user_config() {
 verify() {
   section 'Verification summary'
   local item blocked=0
-  for item in 'NVIDIA driver block' APT Docker NVIDIA mise Pixi Zinit 'Zsh/Zellij configuration' 'Git identity' 'Neovim config'; do
+  for item in 'NVIDIA driver block' APT Docker NVIDIA 'CUDA toolkit' mise Pixi Zinit 'Zsh/Zellij configuration' 'Git identity' 'Neovim config'; do
     info "$item: ${STATUS[$item]:-NOT_RUN}"
     case "${STATUS[$item]:-NOT_RUN}" in
       BLOCKED|FAILED) blocked=1 ;;

@@ -3,7 +3,8 @@
 # Installing a Linux driver overwrites it and breaks GPU access.
 # Source: https://docs.nvidia.com/cuda/wsl-user-guide/index.html
 # nvidia-container-toolkit, libnvidia-container* and nvtop are not affected.
-# For the CUDA toolkit, install NVIDIA's cuda-toolkit package, not cuda-drivers.
+# This also blocks Ubuntu's nvidia-cuda-toolkit (it depends on libnvidia-compute-*).
+# For the CUDA toolkit, install NVIDIA's cuda-toolkit package (wsl-ubuntu repo; the installer does this).
 Package: cuda-drivers* nvidia-driver-* nvidia-open* nvidia-dkms-* libnvidia-compute-* xserver-xorg-video-nvidia-*
 Pin: release *
 Pin-Priority: -1
